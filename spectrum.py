@@ -7,26 +7,28 @@ import pyaudiowpatch as pyaudio
 import serial
 import serial.tools.list_ports
 
+# --- Konfiguracja ---
 BAUD_RATE        = 115200
 NUM_BANDS        = 32
 FFT_SIZE         = 4096    # przy 48 kHz -> rozdzielczość ~11.7 Hz/bin
 CHUNK_SIZE       = 1024    # ~21 ms na callback przy 48 kHz
 FRAME_INTERVAL   = 0.030   # 30 ms (~33 FPS)
 
-F_MIN            = 60.0    # dolna granica analizy 
-F_MAX            = 16000.0 # górna granica analizy 
+F_MIN            = 60.0    # dolna granica analizy [Hz]
+F_MAX            = 16000.0 # górna granica analizy [Hz]
 
 DYNAMIC_RANGE_DB = 36.0    # ile dB pokrywa skala 0..8
-MIN_CEIL_DB      = -32.0   # podłoga dla auto-gain 
+MIN_CEIL_DB      = -32.0   # podłoga dla auto-gain (żeby cisza nie pompowała szumu)
 CEIL_DECAY_DB    = 0.15    # szybkość opadania sufitu [dB / ramkę]
-SILENCE_TIMEOUT  = 0.15    # po tylu sekundach bez callbacka z WASAPI - cisza
+SILENCE_TIMEOUT  = 0.15    # po tylu sekundach bez callbacka z WASAPI -> cisza
 
 DEBUG_PRINT      = False   # True, żeby wypisywać wysyłane linijki w konsoli
 
 
 def find_serial_port() -> str:
-    if len(sys.argv) > 1:
-        return sys.argv[1]
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if args:
+        return args[0]
 
     ports = list(serial.tools.list_ports.comports())
     if not ports:
@@ -53,12 +55,11 @@ def find_loopback_device(p: pyaudio.PyAudio) -> dict:
     if default_out.get("isLoopbackDevice", False):
         return default_out
 
-    for loopback in p.get_loopback_device_generator():
+    for loopback in p.get_loopback_device_info_generator():
         if default_out["name"] in loopback["name"]:
             return loopback
 
     raise RuntimeError("Nie znaleziono urządzenia WASAPI loopback dla domyślnego wyjścia audio.")
-
 
 def build_log_bands(sample_rate: int):
     f_max = min(F_MAX, sample_rate * 0.45)
@@ -74,11 +75,16 @@ def build_log_bands(sample_rate: int):
 
 
 def main():
-    port = find_serial_port()
-    print(f"Łączenie z Arduino na {port} ({BAUD_RATE} baud)...")
-    ser = serial.Serial(port, BAUD_RATE, timeout=1, write_timeout=1)
-    # Otwarcie portu COM resetuje ATmega328P (linia DTR) - czekamy na bootloader
-    time.sleep(2.0)
+    dry_run = "--dry-run" in sys.argv[1:]
+    if dry_run:
+        ser = None
+        print("Tryb --dry-run (bez portu COM).")
+    else:
+        port = find_serial_port()
+        print(f"Łączenie z Arduino na {port} ({BAUD_RATE} baud)...")
+        ser = serial.Serial(port, BAUD_RATE, timeout=1, write_timeout=1)
+        # Otwarcie portu COM resetuje ATmega328P (linia DTR) -> czekamy na bootloader
+        time.sleep(2.0)
 
     p = pyaudio.PyAudio()
     stream = None
@@ -91,8 +97,8 @@ def main():
 
         freqs, band_bins = build_log_bands(sample_rate)
         window = np.hanning(FFT_SIZE).astype(np.float32)
-        # Lekka kompensacja nachylenia widma muzyki, żeby basy nie siedziały stale na 8, a wysokie tony na 0–1
-        
+        # Lekka kompensacja nachylenia widma muzyki (~3 dB/oktawę),
+        # żeby basy nie siedziały stale na 8, a wysokie tony na 0–1
         tilt_db = np.linspace(-3.0, 12.0, NUM_BANDS, dtype=np.float32)
 
         ring_buf = np.zeros(FFT_SIZE, dtype=np.float32)
@@ -137,6 +143,7 @@ def main():
         smooth = np.zeros(NUM_BANDS, dtype=np.float32)
         gain_ceil = MIN_CEIL_DB
         next_frame = time.monotonic()
+        chars = " .:-=+*#@"
 
         while True:
             with buf_lock:
@@ -146,7 +153,7 @@ def main():
             # FFT i normalizacja amplitudy okna Hanna
             mag = np.abs(np.fft.rfft(samples * window)) * (4.0 / FFT_SIZE)
 
-            # Agregacja na 32 pasma logarytmiczne 
+            # Agregacja na 32 pasma logarytmiczne (RMS w paśmie; interpolacja dla najniższych)
             bands = np.empty(NUM_BANDS, dtype=np.float32)
             for i, (idx, center) in enumerate(band_bins):
                 if idx.size > 0:
@@ -166,16 +173,19 @@ def main():
                 1.0,
             )
 
-            # Szybki atak, wolniejsze opadanie 
+            # Szybki atak, wolniejsze opadanie (płynniejsze słupki, żywe uderzenia perkusji)
             alpha = np.where(norm > smooth, 0.75, 0.35)
             smooth = alpha * norm + (1.0 - alpha) * smooth
 
             heights = np.clip(np.round(smooth * 8), 0, 8).astype(int)
             line = "".join(str(h) for h in heights) + "\n"
-            ser.write(line.encode("ascii"))
 
-            if DEBUG_PRINT:
-                print(f"\rTX: {line.strip()}", end="", flush=True)
+            if ser is not None:
+                ser.write(line.encode("ascii"))
+
+            if dry_run or DEBUG_PRINT:
+                visual = "".join(chars[h] for h in heights)
+                print(f"\r[{visual}]  {line.strip()}", end="", flush=True)
 
             next_frame += FRAME_INTERVAL
             sleep_for = next_frame - time.monotonic()
@@ -191,11 +201,12 @@ def main():
             stream.stop_stream()
             stream.close()
         p.terminate()
-        try:
-            ser.write(("0" * NUM_BANDS + "\n").encode("ascii"))
-        except serial.SerialException:
-            pass
-        ser.close()
+        if ser is not None:
+            try:
+                ser.write(("0" * NUM_BANDS + "\n").encode("ascii"))
+            except serial.SerialException:
+                pass
+            ser.close()
 
 
 if __name__ == "__main__":
