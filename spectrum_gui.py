@@ -35,6 +35,7 @@ DEFAULTS = {
     "MIN_BAR": spectrum.MIN_BAR,
     "SMOOTH_RISE": spectrum.SMOOTH_RISE,
     "FFT_SIZE": spectrum.FFT_SIZE,
+    "CHUNK": spectrum.CHUNK,
 }
 
 # Sekcje suwakow: (zmienna, przyjazna_nazwa, jednostka, min, max, krok, opis)
@@ -60,6 +61,13 @@ FFT_LABELS = {
     "Niska (2048)": 2048,
     "Średnia (4096)": 4096,
     "Wysoka (8192)": 8192,
+}
+
+FPS_LABELS = {
+    "12 FPS (wolno)":    4096,
+    "23 FPS (standard)": 2048,
+    "47 FPS (płynnie)":  1024,
+    "62 FPS (szybko)":   768,
 }
 
 
@@ -270,6 +278,29 @@ class SpectrumGUI:
         ttk.Label(
             opts_in, text="Wyższa wartość daje ostrzejsze basy kosztem minimalnego opóźnienia",
             style="CardHint.TLabel"
+        ).pack(anchor="w", pady=(4, 10))
+
+        fps_row = ttk.Frame(opts_in, style="Card.TFrame")
+        fps_row.pack(fill="x")
+        ttk.Label(fps_row, text="Odświeżanie (FPS):", style="CardText.TLabel").pack(side="left")
+
+        current_fps_label = next(
+            (lbl for lbl, val in FPS_LABELS.items() if val == int(spectrum.CHUNK)),
+            "47 FPS (płynnie)",
+        )
+        self.fps_var = tk.StringVar(value=current_fps_label)
+        fps_combo = ttk.Combobox(
+            fps_row, textvariable=self.fps_var, values=list(FPS_LABELS.keys()),
+            width=15, state="readonly"
+        )
+        fps_combo.pack(side="right")
+        fps_combo.bind(
+            "<<ComboboxSelected>>",
+            lambda _e: setattr(spectrum, "CHUNK", FPS_LABELS[self.fps_var.get()])
+        )
+        ttk.Label(
+            opts_in, text="Liczba klatek wysyłanych na sekundę do matrycy",
+            style="CardHint.TLabel"
         ).pack(anchor="w", pady=(4, 0))
 
         # --- Dolny pasek przyciskow ---
@@ -361,6 +392,9 @@ class SpectrumGUI:
         for lbl, val in FFT_LABELS.items():
             if val == DEFAULTS["FFT_SIZE"]:
                 self.fft_var.set(lbl)
+        for lbl, val in FPS_LABELS.items():
+            if val == DEFAULTS["CHUNK"]:
+                self.fps_var.set(lbl)
         self._set_status("Przywrócono ustawienia domyślne", MUTED)
 
     def _copy_settings(self):
@@ -379,24 +413,40 @@ class SpectrumGUI:
             channels = int(loopback["maxInputChannels"])
             rate = int(loopback["defaultSampleRate"])
 
+            chunk = int(spectrum.CHUNK)
             stream = p.open(
                 format=pyaudio.paInt16,
                 channels=channels,
                 rate=rate,
                 input=True,
                 input_device_index=loopback["index"],
-                frames_per_buffer=spectrum.CHUNK,
+                frames_per_buffer=chunk,
             )
 
             fft_size = int(spectrum.FFT_SIZE)
             buf = np.zeros(fft_size, dtype=np.float32)
             freqs = np.fft.rfftfreq(fft_size, d=1.0 / rate)
             display_vals = [0.0] * spectrum.NUM_BANDS
-            dt = spectrum.CHUNK / rate
+            dt = chunk / rate
             peak_db = spectrum.SILENCE_DB
 
             while self.running:
-                raw = stream.read(spectrum.CHUNK, exception_on_overflow=False)
+                # Obsluga zmiany odswiezania (CHUNK) na zywo
+                if int(spectrum.CHUNK) != chunk:
+                    chunk = int(spectrum.CHUNK)
+                    dt = chunk / rate
+                    stream.stop_stream()
+                    stream.close()
+                    stream = p.open(
+                        format=pyaudio.paInt16,
+                        channels=channels,
+                        rate=rate,
+                        input=True,
+                        input_device_index=loopback["index"],
+                        frames_per_buffer=chunk,
+                    )
+
+                raw = stream.read(chunk, exception_on_overflow=False)
                 samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
                 if channels > 1:
                     samples = samples.reshape(-1, channels).mean(axis=1)
@@ -407,8 +457,11 @@ class SpectrumGUI:
                     buf = np.zeros(fft_size, dtype=np.float32)
                     freqs = np.fft.rfftfreq(fft_size, d=1.0 / rate)
 
-                buf[:-spectrum.CHUNK] = buf[spectrum.CHUNK:]
-                buf[-spectrum.CHUNK:] = samples
+                if chunk >= fft_size:
+                    buf[:] = samples[-fft_size:]
+                else:
+                    buf[:-chunk] = buf[chunk:]
+                    buf[-chunk:] = samples
 
                 f_max = min(spectrum.F_MAX, rate * 0.45)
                 f_min = min(spectrum.F_MIN, f_max - 50.0)
