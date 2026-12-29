@@ -30,10 +30,8 @@ DEFAULTS = {
     "PEAK_DECAY": spectrum.PEAK_DECAY,
     "TILT_DB": spectrum.TILT_DB,
     "SMOOTHING": spectrum.SMOOTHING,
-    "RISE_SPEED": spectrum.RISE_SPEED,
     "FALL_SPEED": spectrum.FALL_SPEED,
     "MIN_BAR": spectrum.MIN_BAR,
-    "SMOOTH_RISE": spectrum.SMOOTH_RISE,
     "FFT_SIZE": spectrum.FFT_SIZE,
     "CHUNK": spectrum.CHUNK,
 }
@@ -52,7 +50,6 @@ SECTIONS = [
     ]),
     ("Wygląd i animacja", [
         ("SMOOTHING",  "Wygładzanie kształtu", "%",    0.0, 0.8,   0.05, "Łagodzi ostre skoki między sąsiednimi słupkami"),
-        ("RISE_SPEED", "Szybkość wznoszenia",  "px/s", 5.0, 150.0, 5.0,  "Tempo podnoszenia słupków w górę"),
         ("FALL_SPEED", "Szybkość opadania",    "px/s", 2.0, 50.0,  1.0,  "Tempo opadania słupków w dół"),
     ]),
 ]
@@ -247,14 +244,6 @@ class SpectrumGUI:
             opts_in, text="Dolna linia bazowa (min. 1 dioda gdy gra)",
             style="Card.TCheckbutton", variable=min_bar_var,
             command=lambda: setattr(spectrum, "MIN_BAR", min_bar_var.get())
-        ).pack(anchor="w", pady=(0, 6))
-
-        rise_var = tk.IntVar(value=int(spectrum.SMOOTH_RISE))
-        self.vars["SMOOTH_RISE"] = rise_var
-        ttk.Checkbutton(
-            opts_in, text="Płynne wznoszenie słupków",
-            style="Card.TCheckbutton", variable=rise_var,
-            command=lambda: setattr(spectrum, "SMOOTH_RISE", rise_var.get())
         ).pack(anchor="w", pady=(0, 10))
 
         fft_row = ttk.Frame(opts_in, style="Card.TFrame")

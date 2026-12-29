@@ -22,9 +22,7 @@ TILT_DB       = 15.0  # podbicie wyzszych pasm [dB], zeby basy nie dominowaly
 MIN_BAR       = 1     # minimalna wysokosc slupka gdy gra dzwiek (linia bazowa; 0 = wylaczone)
 SMOOTHING     = 0.25  # wygladzanie pikow z sasiadami (0.0 = wylaczone, 0.2-0.5 = coraz bardziej gladkie)
 
-# Animacja slupkow (w pikselach na sekunde -> niezalezna od FPS)
-SMOOTH_RISE   = 1     # 0 = natychmiastowy skok w gore, 1 = plynne szybkie wznoszenie
-RISE_SPEED    = 65.0  # predkosc wznoszenia [px/s] (gdy SMOOTH_RISE = 1)
+# Animacja slupkow (natychmiastowy skok w gore, plynne opadanie niezalezne od FPS)
 FALL_SPEED    = 12.0  # predkosc opadania [px/s]
 
 
@@ -92,13 +90,10 @@ def compute_bands(samples, freqs, edges, peak_db):
 
 
 def animate_bars(display_vals, target_vals, dt):
-    """Plynne wznoszenie i opadanie slupkow (w pikselach na sekunde)."""
+    """Natychmiastowy skok w gore i plynne opadanie slupkow (w pikselach na sekunde)."""
     for i in range(NUM_BANDS):
         if target_vals[i] > display_vals[i]:
-            if SMOOTH_RISE:
-                display_vals[i] = min(target_vals[i], display_vals[i] + RISE_SPEED * dt)
-            else:
-                display_vals[i] = target_vals[i]
+            display_vals[i] = target_vals[i]
         else:
             display_vals[i] = max(target_vals[i], display_vals[i] - FALL_SPEED * dt)
     return [max(0, min(8, int(round(v)))) for v in display_vals]
